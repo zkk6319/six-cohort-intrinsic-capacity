@@ -8,9 +8,14 @@ This guide calls the [original analysis entry points](../README.md) without edit
 
 ## 1. Prepare a private working directory
 
-Use participant data only under the applicable cohort permissions. Each investigator is responsible for obtaining the required access from the original studies. Keep the inputs, working copies and model caches on approved storage. Do not redistribute them.
+**Data access.** The participant-level archive was removed from the current branch because participating studies restrict onward sharing. Peer review does not confer permission to receive the pooled records. For example, [SHARE](https://share-eric.eu/data/data-access/conditions-of-use) requires individual registration and download, and [HRS](https://hrs.isr.umich.edu/data-products/access-to-public-data/conditions-of-use) restricts third-party transfers. Please obtain access through the respective study custodians. The [Gateway to Global Aging Data](https://g2aging.org/) lists harmonised products and access routes. Keep all participant records, working copies and model caches on approved storage.
 
-In RStudio, set the working directory to the folder containing the two **unopened** archives, `six-cohort-main-analysis.zip` and your authorised copy of `six-cohort-main-data.zip`. Use a short path with write access. Keep this R session open for the steps below.
+The code starts with prepared study files. The upstream conversion of the six original survey releases into study-specific `handled.dta` files is outside this archive. Raw survey downloads cannot be substituted directly. Contact the corresponding author for preparation details.
+
+Place `six-cohort-main-analysis.zip` in a private working directory and set it as the working directory in RStudio. Keep this session open. Use one of the following authorised inputs:
+
+- **Two prepared pooled files.** Place `六队列_分析样本.dta` and `六队列_单病进展共病样本.dta` beside the code archive.
+- **Six prepared cohort files.** Place each `handled.dta` under `inputs/<cohort>/` using CHARLS, ELSA, HRS, KLoSA, MHAS and SHARE. Run the two lines printed by the setup block in Stata 18 before step 2.
 
 <details>
 <summary><strong>Software and first-time package installation</strong></summary>
@@ -33,21 +38,20 @@ install.packages(c("hmmTMB", "TMB", "boot"))
 
 </details>
 
-**Run this block once in R.** It verifies both archives, creates a new `IC-run-...` directory and prints the results path. It handles the extra folder inside the data archive and the different filename encodings. If a checksum fails, check that the original ZIPs have not been repacked.
+**Run this block once in R.** It verifies the code archive and creates a fresh analysis directory.
 
 ```r
 code <- "six-cohort-main-analysis.zip"
-data_zip <- "six-cohort-main-data.zip"
-stopifnot(file.exists(code), file.exists(data_zip))
+samples <- c("六队列_分析样本.dta", "六队列_单病进展共病样本.dta")
+stopifnot(file.exists(code))
 
-# Check the exact archive versions before using the entry positions below.
+# Check the code archive.
 sha <- function(path) {
   bytes <- readBin(path, "raw", n = file.size(path))
   digest::digest(bytes, algo = "sha256", serialize = FALSE)
 }
 stopifnot(
-  sha(code) == "a33688a16176b9d1dc2cf3c17a0854d9789397e6cc6f9285c23e4fe40add9a6a",
-  sha(data_zip) == "af9bb0259d8866ec70e8e8585f2e0c3f82616b7ce6c9a76a77893b52eeff8de1"
+  sha(code) == "a33688a16176b9d1dc2cf3c17a0854d9789397e6cc6f9285c23e4fe40add9a6a"
 )
 
 # Start a fresh run so that an older model cache cannot affect this run.
@@ -57,19 +61,14 @@ project <- normalizePath(project, winslash = "/")
 writeLines("*", file.path(project, ".gitignore"))
 unzip(code, exdir = project)
 
-# Read each pooled sample by position to handle the original ZIP's filename encoding.
-index <- unzip(data_zip, list = TRUE)
-extract_input <- function(i, path) {
-  f <- unz(data_zip, index$Name[i], open = "rb")
-  on.exit(close(f))
-  bytes <- readBin(f, "raw", n = index$Length[i])
-  stopifnot(length(bytes) == index$Length[i])
-  dest <- file.path(project, path)
-  dir.create(dirname(dest), recursive = TRUE, showWarnings = FALSE)
-  writeBin(bytes, dest)
+# Copy prepared pooled files or print the Stata commands to create them.
+cohorts <- c("CHARLS", "ELSA", "HRS", "KLoSA", "MHAS", "SHARE")
+if (all(file.exists(samples))) {
+  stopifnot(all(file.copy(samples, project)))
+} else {
+  stopifnot(all(file.exists(file.path("inputs", cohorts, "handled.dta"))))
+  cat('cd "', project, '"\ndo "六队列_全面分析.do" "." "../inputs"\n', sep = "")
 }
-extract_input(15, "六队列_分析样本.dta")
-extract_input(16, "六队列_单病进展共病样本.dta")
 
 # Run the archived entry points in separate R sessions.
 exe <- if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"
@@ -83,6 +82,12 @@ print(results)
 ```
 
 ## 2. Run the analysis
+
+After the two pooled files are in place, check them in R before continuing.
+
+```r
+stopifnot(all(file.exists(file.path(project, samples))))
+```
 
 Choose one route in the same R session. Each route uses both risk sets. The scripts print some progress messages in Chinese. A failed step stops the run.
 
@@ -134,20 +139,27 @@ Open the directory printed in step 1. Each participant contributes the earliest 
 
 ### Reproducibility note for Table 2
 
-The deposited scripts initialise the visit 4 mediation model from the overall state model. The fit used for the paper was initialised from an intermediate pooled model with a group-by-sex interaction. The two starting points can yield slightly different estimates and confidence limits under the optimiser's stopping rule. The proportion explained divides the explained amount by the original gap. When that gap is close to zero, the reported proportion can change substantially. Check both quantities before comparing percentages. The resampling seeds are fixed in the archived scripts.
+Initialisation determines which fitted coefficients the optimiser uses as its first guesses. The two workflows differ in the starting values for the visit 4 mediation model.
+
+| Workflow | Sequence of fits supplying starting values |
+| --- | --- |
+| Manuscript | Overall state model → pooled model with a group-by-sex interaction → mediation model |
+| Deposited scripts | Overall state model → mediation model |
+
+At each arrow, coefficients with matching names are copied into the next model. New terms keep their default starting values. The separate male and female fits each start from the overall model. Neither supplies starting values for mediation. Changing the order of those two fits will therefore have no effect. The deposited workflow omits the intermediate fit.
+
+The final mediation model uses the same sample and formula in both workflows. L-BFGS-B stops when numerical convergence criteria are met, so different starting values can leave small differences in the fitted estimates. In repeated runs with the fixed resampling seed, the deposited workflow gave identical results. Restoring the intermediate fit in a separate check reproduced the manuscript values at the reported precision.
+
+Some visit 4 estimates, confidence limits and percentages in Table 2 therefore differ when the deposited scripts are run unchanged. Compare the explained amount and the original sex gap before comparing percentages. Dividing by a gap close to zero can magnify a small numerical difference.
 
 ## 4. Optional Stata check
 
-To rebuild the two pooled samples, run this block in R after step 1. It extracts the six prepared cohort files into `inputs` and stages the original scripts in a separate `rebuild` directory. The pooled reference files remain in the parent directory.
+If you have both the six prepared files in `inputs/` and the two pooled files, run this block in R after step 1 to check the pooled files independently.
 
 ```r
-cohorts <- c("CHARLS", "ELSA", "HRS", "KLoSA", "MHAS", "SHARE")
-for (j in seq_along(cohorts)) {
-  extract_input(2 * j + 1, file.path("inputs", cohorts[j], "handled.dta"))
-}
 stopifnot(dir.create(file.path(project, "rebuild")))
 unzip(code, exdir = file.path(project, "rebuild"))
-cat('cd "', project, '/rebuild"\ndo "六队列_全面分析.do" "." "../inputs"\n', sep = "")
+cat('cd "', project, '/rebuild"\ndo "六队列_全面分析.do" "." "../../inputs"\n', sep = "")
 ```
 
 Run the two commands printed by R in Stata 18. Then compare the rebuilt values with the reference files, still in the `rebuild` directory.
@@ -160,4 +172,4 @@ foreach sample in 六队列_分析样本 六队列_单病进展共病样本 {
 }
 ```
 
-The comparison checks the stored values in participant and visit order. The workflow starts from the prepared cohort files and does not require the original survey releases.
+The comparison checks stored values in participant and visit order.
